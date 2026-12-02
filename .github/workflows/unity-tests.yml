@@ -1,14 +1,12 @@
 name: Unity tests
 
-# 既定は軽いテストだけ（コンパイル確認 + EditMode）。数分で終わる。
-# 重い PlayMode（grapple / motion / misc、合計 1 時間以上）は必要なときだけ回す:
-#   - PR に `full-tests` ラベルを付ける（全バッチ）
-#   - Actions 画面の「Run workflow」でバッチを選ぶ
+# 既定は EditMode。重い PlayMode（grapple / motion / misc）は
+# PR の full-tests ラベル、または workflow_dispatch で明示的に選んだときだけ実行する。
+# EditMode / PlayMode を別ステップにし、未実行も明示する。
 #
 # このリポジトリは Unity 版（MioPrototype/）と Three.js 移植版（src/ など）が同居する。
-# main の保護では "Unity tests" が必須チェックになっているため、Unity 側を触らない PR でも
-# チェックを「未実行」にせず必ず成功させる必要がある。そこで paths フィルタは使わず、
-# 変更ファイルを見て Unity 側が無いときはテストをスキップする（ジョブ自体は成功で終わる）。
+# main の保護では "Unity tests" が必須チェック。Unity 側を触らない PR では
+# 変更検出後にテストをスキップし、その理由を明示する。
 on:
   workflow_dispatch:
     inputs:
@@ -35,15 +33,16 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Windows]
     env:
-      # 既定は edit だけ。手動起動の入力か `full-tests` ラベルがあれば、重いバッチも回す。
+      # PR は既定で edit のみ。full-tests ラベルで PlayMode 全バッチも実行する。
+      # workflow_dispatch は入力されたバッチをそのまま使用する。
       TEST_BATCHES: >-
         ${{ github.event_name == 'workflow_dispatch' && inputs.batches
             || contains(github.event.pull_request.labels.*.name, 'full-tests') && 'edit,grapple,motion,misc'
             || 'edit' }}
       # ランナーの環境に合わせて 2 つのローカルパスを設定する。
-      UNITY_EXE: 'C:\Users\neoen\Unity\Editor\6000.4.5f1\Editor\Unity.exe'
-      VOICE_SOURCE: 'C:\gemini-desktop\ryona-action\MioPrototype\Assets\RyonaGame\Resources\Voice'
-      PYTHON_EXE: 'C:\Users\neoen\AppData\Local\Programs\Python\Python312\python.exe'
+      UNITY_EXE: 'C:\\Users\\neoen\\Unity\\Editor\\6000.4.5f1\\Editor\\Unity.exe'
+      VOICE_SOURCE: 'C:\\gemini-desktop\\ryona-action\\MioPrototype\\Assets\\RyonaGame\\Resources\\Voice'
+      PYTHON_EXE: 'C:\\Users\\neoen\\AppData\\Local\\Programs\\Python\\Python312\\python.exe'
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +53,7 @@ jobs:
         shell: pwsh
         run: |
           $changed = "true"
-          $pattern = '^(MioPrototype/(Assets|ProjectSettings|Packages|tools)/|\.github/workflows/unity-tests\.yml$)'
+          $pattern = '^(MioPrototype/(Assets|ProjectSettings|Packages|tools)/|\\.github/workflows/unity-tests\\.yml$)'
           $files = @()
           $base = ''
           if ("${{ github.event_name }}" -eq "pull_request") {
@@ -88,14 +87,14 @@ jobs:
       - name: No Unity changes
         if: steps.detect.outputs.changed != 'true'
         shell: pwsh
-        run: Write-Host "Unity 側の変更が無いため Unity tests をスキップしました。"
+        run: Write-Host "Unity 側の変更が無いため EditMode / PlayMode tests は実行していません。"
 
       # 音声素材は gitignore 済み。CI ではローカルの素材を作業ツリーへコピーする。
       - name: Restore voice assets
         if: steps.detect.outputs.changed == 'true'
         shell: pwsh
         run: |
-          $dest = "MioPrototype\Assets\RyonaGame\Resources\Voice"
+          $dest = "MioPrototype\\Assets\\RyonaGame\\Resources\\Voice"
           New-Item -ItemType Directory -Force -Path $dest | Out-Null
           if (Test-Path $env:VOICE_SOURCE) {
             Copy-Item -Path (Join-Path $env:VOICE_SOURCE "*") -Destination $dest -Recurse -Force
@@ -103,11 +102,31 @@ jobs:
             Write-Host "::warning::音声素材が見つかりません: $env:VOICE_SOURCE"
           }
 
-      # run_tests.py がコンパイル確認のあと、選んだバッチを順に実行する。実行中は Unity Editor を閉じておく。
-      - name: Run Unity tests
-        if: steps.detect.outputs.changed == 'true'
+      - name: Run EditMode tests
+        if: steps.detect.outputs.changed == 'true' && contains(env.TEST_BATCHES, 'edit')
         shell: pwsh
         run: |
-          cd MioPrototype
-          Write-Host "batches: $env:TEST_BATCHES"
-          & $env:PYTHON_EXE tools/run_tests.py --unity $env:UNITY_EXE --only $env:TEST_BATCHES
+          Set-Location MioPrototype
+          & $env:PYTHON_EXE tools/run_tests.py --unity $env:UNITY_EXE --only edit
+
+      - name: Run PlayMode tests
+        if: steps.detect.outputs.changed == 'true' && (contains(env.TEST_BATCHES, 'grapple') || contains(env.TEST_BATCHES, 'motion') || contains(env.TEST_BATCHES, 'misc'))
+        shell: pwsh
+        run: |
+          Set-Location MioPrototype
+          $allBatches = @($env:TEST_BATCHES.Split(',') | ForEach-Object { $_.Trim() })
+          $selected = @($allBatches | Where-Object { $_ -in @('grapple', 'motion', 'misc') })
+          if ($selected.Count -eq 0) { throw "No PlayMode batches were selected." }
+          $runnerArgs = @('tools/run_tests.py', '--unity', $env:UNITY_EXE, '--only', ($selected -join ','))
+          if ($allBatches -contains 'edit') { $runnerArgs += '--skip-compile' }
+          & $env:PYTHON_EXE @runnerArgs
+
+      - name: Report EditMode not run
+        if: steps.detect.outputs.changed == 'true' && !contains(env.TEST_BATCHES, 'edit')
+        shell: pwsh
+        run: Write-Host "::notice::EditMode tests were not requested in TEST_BATCHES=$env:TEST_BATCHES."
+
+      - name: Report PlayMode not run
+        if: steps.detect.outputs.changed == 'true' && !(contains(env.TEST_BATCHES, 'grapple') || contains(env.TEST_BATCHES, 'motion') || contains(env.TEST_BATCHES, 'misc'))
+        shell: pwsh
+        run: Write-Host "::notice::PlayMode tests were not requested; add the full-tests label or select grapple,motion,misc in workflow_dispatch."
