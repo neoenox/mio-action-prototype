@@ -44,7 +44,7 @@ jobs:
       VOICE_SOURCE: 'C:\gemini-desktop\ryona-action\MioPrototype\Assets\RyonaGame\Resources\Voice'
       PYTHON_EXE: 'C:\Users\neoen\AppData\Local\Programs\Python\Python312\python.exe'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       # Unity 側（MioPrototype/ とこの workflow）が変わっていなければテストを省く。
       # 検出に失敗したときと手動起動のときは安全側で実行する。
