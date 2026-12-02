@@ -17,7 +17,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
 
 permissions:
   contents: read
